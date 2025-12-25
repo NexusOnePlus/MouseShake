@@ -16,6 +16,10 @@ namespace MouseShake
         private bool _isGrowing = false;
         private Bitmap _cursorBitmap;
 
+        // Variables para ocultar el cursor
+        private IntPtr _hBlankCursor;
+        private bool _cursorHidden = false;
+
         public OverlayForm()
         {
             this.FormBorderStyle = FormBorderStyle.None;
@@ -24,19 +28,29 @@ namespace MouseShake
             this.StartPosition = FormStartPosition.Manual;
             this.Size = new Size(1, 1);
             
-            // Usamos un color muy específico y poco común para la transparencia
-            this.BackColor = Color.Fuchsia; // Fuchsia es Magenta puro (0xFF00FF)
+            this.BackColor = Color.Fuchsia;
             this.TransparencyKey = Color.Fuchsia;
-            
             this.DoubleBuffered = true;
 
-            // Hacer la ventana transparente a los clicks (Click-through)
             int initialStyle = NativeMethods.GetWindowLong(this.Handle, NativeMethods.GWL_EXSTYLE);
             NativeMethods.SetWindowLong(this.Handle, NativeMethods.GWL_EXSTYLE, initialStyle | NativeMethods.WS_EX_LAYERED | NativeMethods.WS_EX_TRANSPARENT);
 
             _animationTimer = new System.Windows.Forms.Timer();
-            _animationTimer.Interval = 16; // 60 FPS
+            _animationTimer.Interval = 16;
             _animationTimer.Tick += AnimationTimer_Tick;
+
+            CreateBlankCursor();
+        }
+
+        private void CreateBlankCursor()
+        {
+            // Crea un cursor 1x1 transparente
+            int w = 1, h = 1;
+            byte[] andPlane = new byte[w * h / 8 + 1]; 
+            for(int i=0; i<andPlane.Length; i++) andPlane[i] = 0xFF; // Máscara AND (1=Transparente en monocromo)
+            byte[] xorPlane = new byte[w * h / 8 + 1]; 
+
+            _hBlankCursor = NativeMethods.CreateCursor(IntPtr.Zero, 0, 0, w, h, andPlane, xorPlane);
         }
 
         public void TriggerShake()
@@ -44,6 +58,8 @@ namespace MouseShake
             if (!_isGrowing && _currentScale <= 0.1f)
             {
                 CaptureCursor();
+                HideSystemCursor(); // OCULTAR MOUSE REAL
+
                 _currentScale = 1.0f;
                 _isGrowing = true;
                 _animationTimer.Start();
@@ -53,6 +69,28 @@ namespace MouseShake
             else
             {
                 _isGrowing = true;
+            }
+        }
+
+        private void HideSystemCursor()
+        {
+            if (!_cursorHidden && _hBlankCursor != IntPtr.Zero)
+            {
+                // IMPORTANTE: SetSystemCursor DESTRUYE el handle que se le pasa.
+                // Por eso SIEMPRE debemos pasar una COPIA de nuestro cursor blanco.
+                IntPtr hCursorCopy = NativeMethods.CopyIcon(_hBlankCursor);
+                NativeMethods.SetSystemCursor(hCursorCopy, NativeMethods.OCR_NORMAL);
+                _cursorHidden = true;
+            }
+        }
+
+        private void RestoreSystemCursor()
+        {
+            if (_cursorHidden)
+            {
+                // Restaura los cursores del sistema desde el registro/configuración por defecto
+                NativeMethods.SystemParametersInfo(NativeMethods.SPI_SETCURSORS, 0, IntPtr.Zero, NativeMethods.SPIF_SENDCHANGE);
+                _cursorHidden = false;
             }
         }
 
@@ -76,23 +114,19 @@ namespace MouseShake
                     {
                         using (Bitmap rawBitmap = Icon.FromHandle(hIcon).ToBitmap())
                         {
-                            // Post-process to remove semi-transparency (anti-aliasing)
-                            // This prevents blending with the Fuchsia background
+                            // Post-proceso para eliminar bordes semi-transparentes (anti-aliasing)
                             _cursorBitmap = new Bitmap(rawBitmap.Width, rawBitmap.Height);
                             for (int x = 0; x < rawBitmap.Width; x++)
                             {
                                 for (int y = 0; y < rawBitmap.Height; y++)
                                 {
                                     Color pixel = rawBitmap.GetPixel(x, y);
-                                    // If pixel is mostly opaque, keep it full opaque. Otherwise, transparent.
-                                    // Threshold 128 is standard cutoff.
                                     if (pixel.A > 100) 
                                     {
                                         _cursorBitmap.SetPixel(x, y, Color.FromArgb(255, pixel.R, pixel.G, pixel.B));
                                     }
                                     else
                                     {
-                                        // Set to TransparencyKey color (Fuchsia) so Windows cuts it out
                                         _cursorBitmap.SetPixel(x, y, Color.Fuchsia);
                                     }
                                 }
@@ -134,6 +168,9 @@ namespace MouseShake
                 {
                     _currentScale = 0;
                     _animationTimer.Stop();
+                    
+                    RestoreSystemCursor(); // RESTAURAR MOUSE REAL
+                    
                     this.Hide();
                     return;
                 }
@@ -147,11 +184,11 @@ namespace MouseShake
         {
             if (_cursorBitmap == null) return;
 
-            // Calculamos el tamaño
             int size = (int)(32 * _currentScale * 1.5); 
             this.Size = new Size(size, size);
             
-            // Posicionamos exactamente en el mouse
+            // Al estar oculto el mouse real, podemos centrar nuestro "blob"
+            // ligeramente para que se sienta que sale del centro de acción
             Point mousePos = Cursor.Position;
             this.Location = new Point(mousePos.X, mousePos.Y);
         }
@@ -161,9 +198,6 @@ namespace MouseShake
             base.OnPaint(e);
             if (_cursorBitmap != null && _currentScale > 0)
             {
-                // IMPORTANTE: Desactivar suavizado para evitar bordes rosados
-                // Al usar NearestNeighbor, los bordes son duros y el color de fondo es exacto,
-                // por lo que la transparencia funciona perfecta.
                 e.Graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
                 e.Graphics.SmoothingMode = SmoothingMode.None;
                 e.Graphics.PixelOffsetMode = PixelOffsetMode.Half;
@@ -173,6 +207,17 @@ namespace MouseShake
 
                 e.Graphics.DrawImage(_cursorBitmap, 0, 0, width, height);
             }
+        }
+
+        // Seguridad: Si se cierra la app, restaurar cursor
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            RestoreSystemCursor();
+            if (_hBlankCursor != IntPtr.Zero)
+            {
+                NativeMethods.DestroyIcon(_hBlankCursor);
+            }
+            base.OnFormClosing(e);
         }
     }
 }
