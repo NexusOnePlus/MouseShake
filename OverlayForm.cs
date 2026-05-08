@@ -45,10 +45,11 @@ namespace MouseShake
         private void CreateBlankCursor()
         {
             // Crea un cursor 1x1 transparente
-            int w = 1, h = 1;
-            byte[] andPlane = new byte[w * h / 8 + 1]; 
+            int w = 32, h = 32;
+            int planeSize = (w * h + 7) / 8;
+            byte[] andPlane = new byte[planeSize];
             for(int i=0; i<andPlane.Length; i++) andPlane[i] = 0xFF; // Máscara AND (1=Transparente en monocromo)
-            byte[] xorPlane = new byte[w * h / 8 + 1]; 
+            byte[] xorPlane = new byte[planeSize];
 
             _hBlankCursor = NativeMethods.CreateCursor(IntPtr.Zero, 0, 0, w, h, andPlane, xorPlane);
         }
@@ -106,38 +107,24 @@ namespace MouseShake
 
                 NativeMethods.CURSORINFO pci = new NativeMethods.CURSORINFO();
                 pci.cbSize = Marshal.SizeOf(typeof(NativeMethods.CURSORINFO));
-                
+
                 if (NativeMethods.GetCursorInfo(ref pci) && pci.flags == NativeMethods.CURSOR_SHOWING)
                 {
-                    IntPtr hIcon = NativeMethods.CopyIcon(pci.hCursor);
-                    if (hIcon != IntPtr.Zero)
+                    using (Icon icon = Icon.FromHandle(pci.hCursor))
+                    using (Bitmap bmp = new Bitmap(32, 32))
+                    using (Graphics g = Graphics.FromImage(bmp))
                     {
-                        using (Bitmap rawBitmap = Icon.FromHandle(hIcon).ToBitmap())
-                        {
-                            // Post-proceso para eliminar bordes semi-transparentes (anti-aliasing)
-                            _cursorBitmap = new Bitmap(rawBitmap.Width, rawBitmap.Height);
-                            for (int x = 0; x < rawBitmap.Width; x++)
-                            {
-                                for (int y = 0; y < rawBitmap.Height; y++)
-                                {
-                                    Color pixel = rawBitmap.GetPixel(x, y);
-                                    if (pixel.A > 100) 
-                                    {
-                                        _cursorBitmap.SetPixel(x, y, Color.FromArgb(255, pixel.R, pixel.G, pixel.B));
-                                    }
-                                    else
-                                    {
-                                        _cursorBitmap.SetPixel(x, y, Color.Fuchsia);
-                                    }
-                                }
-                            }
-                        }
-                        NativeMethods.DestroyIcon(hIcon);
+                        g.Clear(Color.Fuchsia);
+                        g.DrawIcon(icon, 0, 0);
+                        _cursorBitmap = new Bitmap(bmp);
                     }
                 }
             }
-            catch { }
-            
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"CaptureCursor failed: {ex.Message}");
+            }
+
             if (_cursorBitmap == null)
             {
                 var cursor = Cursors.Arrow;
@@ -184,13 +171,13 @@ namespace MouseShake
         {
             if (_cursorBitmap == null) return;
 
-            int size = (int)(32 * _currentScale * 1.5); 
-            this.Size = new Size(size, size);
-            
-            // Al estar oculto el mouse real, podemos centrar nuestro "blob"
-            // ligeramente para que se sienta que sale del centro de acción
+            int width = (int)(_cursorBitmap.Width * _currentScale);
+            int height = (int)(_cursorBitmap.Height * _currentScale);
+            this.Size = new Size(width, height);
+
             Point mousePos = Cursor.Position;
             this.Location = new Point(mousePos.X, mousePos.Y);
+            this.BringToFront();
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -200,7 +187,7 @@ namespace MouseShake
             {
                 e.Graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
                 e.Graphics.SmoothingMode = SmoothingMode.None;
-                e.Graphics.PixelOffsetMode = PixelOffsetMode.Half;
+                e.Graphics.PixelOffsetMode = PixelOffsetMode.None;
 
                 float width = _cursorBitmap.Width * _currentScale;
                 float height = _cursorBitmap.Height * _currentScale;
